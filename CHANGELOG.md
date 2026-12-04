@@ -290,6 +290,14 @@ Changes on `main` after `v0.3.3` that have not yet been tagged in a release.
   `CanonicalEngineStore::branch_written_records` and `load_commit_graph`,
   `corrobore_engine::export_stix_bundle_from_graph` and the re-exported
   `StixExportBundle` are new; `ImportStixResult` gains `commit_id`.
+- **Status review on a branch.** `POST /v1/graph/edits` takes `set_status`
+  and `set_relationship_status`: the review that moves a record, for instance
+  one imported on a report's branch, from candidate to `exportable` on that
+  branch only, as an attributed commit. The batch needs a `message` (the
+  review's reason) and the policy's `review` action on the branch; `exportable`
+  needs native confidence and evidence the store retains, and `tombstoned` is
+  refused. A promoted relationship whose endpoint is not exportable is left
+  out of a permissive export (`CTI_ENDPOINT_EXCLUDED`) and fails a strict one.
 
 ### Removed
 

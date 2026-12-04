@@ -85,7 +85,7 @@ rules:
 | :--- | :--- |
 | `read` | Cypher reads, history, branches, diff, changes, records, nodes, schema, reviews list, search, seeds, NLQ, embeddings, content reads, explorer, OpenCTI reads |
 | `change` | Cypher writes, `/v1/graph/edits`, revert, memory operations, imports, reconciliations, claims decisions, content uploads, OpenCTI writes |
-| `review` | `POST /v1/graph/reviews` |
+| `review` | `POST /v1/graph/reviews`; a `/v1/graph/edits` batch holding a status edit (on top of `change`) |
 | `export` | STIX export, snapshots, Parquet export |
 | `branch_create` | `POST /v1/graph/branches`: the source branch (or the branch that wrote `from_commit`) and the new branch as target |
 | `branch_merge` | `POST /v1/graph/merge`: `source` and `target` |
@@ -1611,7 +1611,9 @@ write), through branch payloads elsewhere.
     { "op": "delete_node", "node_id": "node--…" },
     { "op": "create_relationship", "source_id": "node--…", "target_id": "$0", "type": "INDICATES", "properties": { "weight": 2 } },
     { "op": "set_relationship_properties", "relationship_id": "relationship--…", "set": { "weight": 3 }, "remove": ["note"] },
-    { "op": "delete_relationship", "relationship_id": "relationship--…" }
+    { "op": "delete_relationship", "relationship_id": "relationship--…" },
+    { "op": "set_status", "node_id": "node--…", "status": "exportable" },
+    { "op": "set_relationship_status", "relationship_id": "relationship--…", "status": "exportable" }
   ]
 }
 ```
@@ -1633,6 +1635,23 @@ labels, unsupported value, a node both edited and deleted),
 `409 GRAPH_EDIT_BLOCKED` (deleting a node whose live relationships the batch
 keeps), and `409 GRAPH_COMMIT_PRECONDITION_FAILED` when
 `expected_head` is stale.
+
+`set_status` and `set_relationship_status` are the review of a record: they
+set its status (`candidate`, `needs_evidence`, `needs_review`, `validated`,
+`rejected`, `exportable`, `exported`) on that branch only. A batch holding one
+needs a `message` stating the review's reason, which the commit records with
+its actor, and the policy's `review` action on the branch as well as `change`.
+`tombstoned` is refused (delete the record instead), as is a status edit on a
+record the batch deletes. A record becomes `exportable` only with a native
+confidence and at least one evidence reference whose record the evidence store
+retains; otherwise the batch is refused with `400 INVALID_EDIT` and nothing is
+written. Imports never set `exportable`: records imported on a report's branch
+stay candidates until such a review.
+
+A relationship can be promoted while one of its endpoints is not exportable.
+The STIX export decides: in `permissive` mode it leaves that relationship out
+with the diagnostic `CTI_ENDPOINT_EXCLUDED`, in `strict` mode it refuses the
+plan.
 
 ### `POST /v1/graph/revert`
 

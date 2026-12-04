@@ -3356,7 +3356,7 @@ paths:
                     type: object
                     required: [op]
                     properties:
-                      op: {type: string, enum: [set_properties, create_node, delete_node, create_relationship, set_relationship_properties, delete_relationship]}
+                      op: {type: string, enum: [set_properties, create_node, delete_node, create_relationship, set_relationship_properties, delete_relationship, set_status, set_relationship_status]}
                       node_id: {type: string}
                       relationship_id: {type: string}
                       source_id: {type: string, description: 'A live node id, or $n for the n-th create_node of the batch'}
@@ -3366,6 +3366,10 @@ paths:
                       remove: {type: array, items: {type: string}}
                       labels: {type: array, items: {type: string}}
                       properties: {type: object}
+                      status:
+                        type: string
+                        enum: [candidate, needs_evidence, needs_review, validated, rejected, exportable, exported]
+                        description: 'For set_status and set_relationship_status. The batch then needs a message and the review action; exportable needs native confidence and retained evidence.'
       responses:
         '200':
           description: The commit holding the batch
