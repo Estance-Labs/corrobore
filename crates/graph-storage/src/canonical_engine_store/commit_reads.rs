@@ -313,6 +313,40 @@ impl CanonicalEngineStore {
         self.graph_from_records(nodes, relationships)
     }
 
+    /// The whole graph at a commit, or, with `only`, the live records among
+    /// those ids plus the endpoints of the selected relationships, so the
+    /// result is self-contained. Tombstoned records are not visible;
+    /// hot-record budgets apply as for projections.
+    pub fn load_commit_graph(
+        &mut self,
+        commit_id: &GraphCommitId,
+        only: Option<&super::branches::BranchWrites>,
+    ) -> GraphStorageResult<Graph> {
+        let view = self.commit_view(commit_id)?;
+        let relationship_ids: BTreeSet<String> = live(&view.relationships)
+            .filter(|(id, _)| only.is_none_or(|only| only.relationships.contains(*id)))
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.enforce_relationship_budget(relationship_ids.len())?;
+        let relationships = self.decode_relationships(&view, relationship_ids.iter())?;
+        let mut node_ids: BTreeSet<String> = live(&view.nodes)
+            .filter(|(id, _)| only.is_none_or(|only| only.nodes.contains(*id)))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for relationship in &relationships {
+            node_ids.insert(relationship.source().as_str().to_owned());
+            node_ids.insert(relationship.target().as_str().to_owned());
+        }
+        self.enforce_node_budget(node_ids.len())?;
+        let nodes = self.decode_nodes(&view, node_ids.iter())?;
+        let mut graph = self.graph_from_records(nodes, relationships)?;
+        // Evidence and governed stores are shared by every branch, as in a
+        // `main` projection: records refer to them by id.
+        graph.replace_evidence_store(self.evidence.clone());
+        graph.replace_epistemic_stores(self.epistemic.clone());
+        Ok(graph)
+    }
+
     /// Up to `max_nodes` live nodes (in id order) and the live relationships
     /// between them, up to `max_relationships`, with the commit's totals.
     pub fn load_commit_window(

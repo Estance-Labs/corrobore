@@ -68,7 +68,8 @@ mod opencti_shadow;
 
 use std::collections::{BTreeMap, HashMap};
 
-use export_stix::{StixExportBundle, export_stix_subset_bundle};
+pub use export_stix::StixExportBundle;
+use export_stix::export_stix_subset_bundle;
 use graph_core::{
     ExportMetadata, ExportPlanOptions, Graph, GraphSemanticSeedResolver, SessionId, TransactionId,
     ValidationErrorRecord, WorkspaceId, build_deterministic_export_plan_with_options,
@@ -365,6 +366,42 @@ pub trait EnginePersistence: std::fmt::Debug + Send {
     ) -> Result<Option<KnowledgeDataResponse>, KnowledgeDataError> {
         Ok(None)
     }
+}
+
+/// Exports `graph` (the engine's, or one read at a commit or a branch) as a
+/// deterministic STIX subset bundle, applying graph-addressed validation
+/// findings to the CTI selection.
+pub fn export_stix_bundle_from_graph(
+    graph: &Graph,
+    options: &StixExportOptions,
+    findings: &[ValidationErrorRecord],
+) -> Result<StixExportBundle, EngineError> {
+    let transaction_id = TransactionId::new(options.transaction_id.clone()).map_err(|error| {
+        EngineError::InvalidConfiguration {
+            field: "transaction_id",
+            reason: error.to_string(),
+        }
+    })?;
+
+    let metadata = ExportMetadata::new(
+        options.snapshot_id.clone(),
+        transaction_id,
+        options.exporter_version.clone(),
+        options.profile.clone(),
+        options.mode,
+        None,
+    )
+    .map_err(|error| EngineError::Export(error.to_string()))?;
+
+    let plan = build_deterministic_export_plan_with_options(
+        graph,
+        metadata,
+        findings,
+        export_plan_options(options),
+    )
+    .map_err(|error| EngineError::Export(error.to_string()))?;
+
+    Ok(export_stix_subset_bundle(graph, &plan))
 }
 
 /// Options controlling an embedded STIX bundle export.
@@ -948,33 +985,7 @@ impl CorroboreEngine {
         options: &StixExportOptions,
         findings: &[ValidationErrorRecord],
     ) -> Result<StixExportBundle, EngineError> {
-        let transaction_id =
-            TransactionId::new(options.transaction_id.clone()).map_err(|error| {
-                EngineError::InvalidConfiguration {
-                    field: "transaction_id",
-                    reason: error.to_string(),
-                }
-            })?;
-
-        let metadata = ExportMetadata::new(
-            options.snapshot_id.clone(),
-            transaction_id,
-            options.exporter_version.clone(),
-            options.profile.clone(),
-            options.mode,
-            None,
-        )
-        .map_err(|error| EngineError::Export(error.to_string()))?;
-
-        let plan = build_deterministic_export_plan_with_options(
-            self.gateway.graph(),
-            metadata,
-            findings,
-            export_plan_options(options),
-        )
-        .map_err(|error| EngineError::Export(error.to_string()))?;
-
-        Ok(export_stix_subset_bundle(self.gateway.graph(), &plan))
+        export_stix_bundle_from_graph(self.gateway.graph(), options, findings)
     }
 
     /// Resolves a natural-language objective into ranked seed node candidates.

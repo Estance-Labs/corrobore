@@ -1120,6 +1120,29 @@ properties. Missing evidence, conflicting evidence IDs, invalid locators,
 out-of-range confidence and authoritative statuses fail before any state is
 committed.
 
+### Importing onto a branch
+
+`branch` names an existing branch (see `POST /v1/graph/branches`) to write to
+instead of `main`; `actor` is recorded on its commit when the request is not
+authenticated as an actor. A branch per report keeps each report's values for
+a shared STIX id apart: the bundle is applied to the branch head with the same
+mapping, preflight and upsert by STIX id as on `main`, and the changed records
+are published as one branch commit whose message names the `session_id` and
+`workspace_id`. `main` and the other branches do not change. The result adds
+`commit_id`, absent when nothing changed or the bundle was refused (an
+unresolved reference writes nothing). Evidence records are source material,
+not assertions: they are added to the store every branch shares before the
+branch commit (an identical record is a no-op, a different one under the same
+id is refused). An unknown branch answers `404 GRAPH_BRANCH_NOT_FOUND` before
+anything is written; the graph policy checks `change` on the named branch.
+`POST /v1/import/stix/file` writes to `main` only.
+
+```json
+{"bundle": {"type": "bundle", "objects": []}, "evidence": {},
+ "branch": "report/2026-03-12-amber-lynx",
+ "session_id": "session--report-amber-lynx", "workspace_id": "workspace--cti"}
+```
+
 ## `POST /v1/import/stix/file`
 
 Multipart import for plain candidate-only bundles. `file` is required and its
@@ -1378,6 +1401,15 @@ Exports a raw STIX bundle (not the standard envelope). Query parameters:
 | `mode` | `strict` (`permissive` is also accepted) |
 | `profile` | `stix-mvp` |
 | `force` | `false` |
+| `branch` | none: the live `main` graph |
+| `commit` | none: the head of `branch` |
+| `scope` | `graph`; `branch_writes` needs `branch` |
+
+With `branch` or `commit`, the export reads that state of the graph history
+instead of the live graph. `scope=branch_writes` keeps only the records the
+branch's own commits wrote since it was created (merge commits excluded), plus
+the endpoints of its relationships, so a branch per report exports that
+report alone. The graph policy checks `export` on the named branch.
 
 The route exports only eligible CTI records. Imported OpenCTI objects and
 relationships preserve their original STIX identity and fields; unrelated
