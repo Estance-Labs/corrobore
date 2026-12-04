@@ -543,3 +543,17 @@ fn accepted_mutations_cross_the_durability_gate_and_survive_restart() {
         corrobore_engine::CypherResponseStatus::Success
     ));
 }
+
+#[test]
+fn update_patch_omitting_additions_preserves_existing_values() {
+    let patch: UpdatePatch = serde_json::from_str(r#"{"confidence":0.5}"#)
+        .expect("omitted additive fields must be accepted");
+
+    assert_eq!(
+        patch,
+        UpdatePatch {
+            confidence: Some(0.5),
+            ..UpdatePatch::default()
+        }
+    );
+}

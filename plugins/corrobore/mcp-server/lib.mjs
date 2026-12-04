@@ -253,7 +253,16 @@ const memoryInputSchemas = {
     type: 'object', additionalProperties: false,
     required: ['mode', 'memory_ids', 'reason', 'preserve_disagreements'],
     properties: {
-      mode: plainObject('Either propose, or apply_approved with proposal_id and approval_policy.'),
+      mode: {
+        type: 'object', additionalProperties: false,
+        description: 'Execution mode. {"mode":"propose"} changes nothing; apply_approved also requires proposal_id and approval_policy.',
+        required: ['mode'],
+        properties: {
+          mode: string('Execution mode.', { enum: ['propose', 'apply_approved'] }),
+          proposal_id: string('Proposal returned earlier; required by apply_approved.', { minLength: 1 }),
+          approval_policy: string('Trusted policy or approval reference; required by apply_approved.', { minLength: 1 }),
+        },
+      },
       memory_ids: stringArray('Bounded candidate memory identifiers.', { minItems: 2, maxItems: 100 }),
       canonical_id: nullableString('Optional canonical memory identifier.'),
       reason: string('Auditable reason.', { minLength: 1 }),
