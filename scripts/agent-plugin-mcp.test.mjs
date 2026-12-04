@@ -403,3 +403,14 @@ test('claim audit tool reads direct provenance without sending mutation fields',
     await upstream.close();
   }
 });
+
+test('consolidate advertises the tagged mode object the server accepts', async () => {
+  const { listTools } = await import('../plugins/corrobore/mcp-server/lib.mjs');
+  const tool = listTools().find(({ name }) => name === 'corrobore_consolidate');
+  const { mode } = tool.inputSchema.properties.input.properties;
+
+  assert.deepEqual(mode.required, ['mode']);
+  assert.equal(mode.additionalProperties, false);
+  assert.deepEqual(mode.properties.mode.enum, ['propose', 'apply_approved']);
+  assert.deepEqual(Object.keys(mode.properties), ['mode', 'proposal_id', 'approval_policy']);
+});

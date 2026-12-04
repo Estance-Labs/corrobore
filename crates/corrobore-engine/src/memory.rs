@@ -360,12 +360,14 @@ pub struct UpdatePatch {
     /// Replacement confidence.
     pub confidence: Option<f64>,
     /// Provenance references appended to existing evidence.
+    #[serde(default)]
     pub add_provenance: Vec<ProvenanceReference>,
     /// Lifecycle transition.
     pub lifecycle: Option<MemoryLifecycle>,
     /// Replacement expiry.
     pub expires_at: Option<String>,
     /// Tags appended to existing tags.
+    #[serde(default)]
     pub add_tags: Vec<String>,
 }
 

@@ -300,6 +300,12 @@ Changes on `main` after `v0.3.3` that have not yet been tagged in a release.
 
 ### Fixed
 
+- Memory `update` rejected a patch that omitted `add_provenance` or `add_tags`,
+  although the OpenAPI and MCP schemas mark both optional. They now default to
+  empty (#303).
+- The MCP `corrobore_consolidate` schema left `mode` an untyped object. It now
+  declares the tagged form the server accepts, for example
+  `{"mode":"propose"}` (#303).
 - `corrobore server export-snapshot-s3` failed against AWS S3 with
   `411 Length Required`: empty snapshot files (adjacency logs, index locks)
   were sent without a body or `Content-Length`. Every `PUT` now states its
