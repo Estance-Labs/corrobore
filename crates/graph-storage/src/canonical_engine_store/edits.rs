@@ -32,7 +32,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use graph_core::{
-    Node, NodeId, NodeInput, NodePatch, PropertyValue, Relationship, RelationshipId,
+    Node, NodeId, NodeInput, NodePatch, PropertyValue, RecordStatus, Relationship, RelationshipId,
     RelationshipInput, RelationshipPatch,
 };
 
@@ -93,6 +93,24 @@ pub enum GraphEdit {
     DeleteRelationship {
         /// Relationship to delete.
         relationship_id: String,
+    },
+    /// Change the lifecycle status of a live node, for example to
+    /// `Exportable` once its evidence was reviewed. The batch must carry a
+    /// message (the reason); `Exportable` needs native confidence and
+    /// evidence references that resolve to retained evidence records.
+    SetNodeStatus {
+        /// Node to change.
+        node_id: String,
+        /// New status; `Tombstoned` is refused (delete the node instead).
+        status: RecordStatus,
+    },
+    /// Change the lifecycle status of a live relationship, under the same
+    /// rules as [`GraphEdit::SetNodeStatus`].
+    SetRelationshipStatus {
+        /// Relationship to change.
+        relationship_id: String,
+        /// New status; `Tombstoned` is refused (delete the relationship).
+        status: RecordStatus,
     },
 }
 
@@ -229,6 +247,8 @@ impl CanonicalEngineStore {
         let mut relationship_changes: BTreeMap<String, RelationshipChange> = BTreeMap::new();
         let mut node_creations: Vec<NodeInput> = Vec::new();
         let mut relationship_creations: Vec<NewRelationship> = Vec::new();
+        let mut promoted_nodes: BTreeSet<String> = BTreeSet::new();
+        let mut promoted_relationships: BTreeSet<String> = BTreeSet::new();
         for (index, edit) in request.edits.iter().enumerate() {
             match edit {
                 GraphEdit::SetProperties {
@@ -333,6 +353,38 @@ impl CanonicalEngineStore {
                         ));
                     }
                     change.delete = true;
+                }
+                GraphEdit::SetNodeStatus { node_id, status } => {
+                    check_status_edit(index, *status, request.message.as_deref())?;
+                    let change = node_changes.entry(node_id.clone()).or_default();
+                    if change.delete {
+                        return Err(invalid(index, format!("node {node_id} is also deleted")));
+                    }
+                    change.patch =
+                        Some(change.patch.take().unwrap_or_default().set_status(*status));
+                    if *status == RecordStatus::Exportable {
+                        promoted_nodes.insert(node_id.clone());
+                    }
+                }
+                GraphEdit::SetRelationshipStatus {
+                    relationship_id,
+                    status,
+                } => {
+                    check_status_edit(index, *status, request.message.as_deref())?;
+                    let change = relationship_changes
+                        .entry(relationship_id.clone())
+                        .or_default();
+                    if change.delete {
+                        return Err(invalid(
+                            index,
+                            format!("relationship {relationship_id} is also deleted"),
+                        ));
+                    }
+                    change.patch =
+                        Some(change.patch.take().unwrap_or_default().set_status(*status));
+                    if *status == RecordStatus::Exportable {
+                        promoted_relationships.insert(relationship_id.clone());
+                    }
                 }
             }
         }
@@ -448,6 +500,28 @@ impl CanonicalEngineStore {
                 current.update_node(&id, patch).map_err(edit_error)?;
             }
         }
+        // A promotion to exportable stands on retained evidence: every
+        // reference must resolve, not only be present.
+        for node_id in &promoted_nodes {
+            let id = NodeId::new(node_id.clone()).map_err(edit_error)?;
+            let node = current
+                .get_node(&id)
+                .map_err(edit_error)?
+                .ok_or_else(|| invalid(0, format!("node {node_id} is not live")))?;
+            self.check_evidence_retained("node", node_id, node.evidence_refs())?;
+        }
+        for relationship_id in &promoted_relationships {
+            let id = RelationshipId::new(relationship_id.clone()).map_err(edit_error)?;
+            let relationship = current
+                .get_relationship(&id)
+                .map_err(edit_error)?
+                .ok_or_else(|| invalid(0, format!("relationship {relationship_id} is not live")))?;
+            self.check_evidence_retained(
+                "relationship",
+                relationship_id,
+                relationship.evidence_refs(),
+            )?;
+        }
         let mut created: Vec<NodeId> = Vec::with_capacity(node_creations.len());
         for input in node_creations {
             created.push(current.create_node(input).map_err(edit_error)?);
@@ -534,14 +608,57 @@ impl CanonicalEngineStore {
     }
 }
 
+impl CanonicalEngineStore {
+    fn check_evidence_retained(
+        &self,
+        kind: &str,
+        record_id: &str,
+        evidence_refs: &[graph_core::EvidenceId],
+    ) -> GraphStorageResult<()> {
+        for evidence_id in evidence_refs {
+            if self.evidence.evidence_by_id(evidence_id).is_none() {
+                return Err(GraphStorageError::GraphEditInvalid {
+                    index: 0,
+                    reason: format!(
+                        "{kind} {record_id} cannot become exportable: evidence {} is not retained",
+                        evidence_id.as_str()
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A status edit names its reason in the batch message and never tombstones.
+fn check_status_edit(
+    index: usize,
+    status: RecordStatus,
+    message: Option<&str>,
+) -> GraphStorageResult<()> {
+    if status == RecordStatus::Tombstoned {
+        return Err(invalid(
+            index,
+            "status tombstoned is a deletion: use delete_node or delete_relationship",
+        ));
+    }
+    if message.is_none_or(|message| message.trim().is_empty()) {
+        return Err(invalid(
+            index,
+            "a status change needs a message stating the review's reason",
+        ));
+    }
+    Ok(())
+}
+
 /// Distinct nodes the batch edits or deletes.
 fn node_changes_len(edits: &[GraphEdit]) -> usize {
     edits
         .iter()
         .filter_map(|edit| match edit {
-            GraphEdit::SetProperties { node_id, .. } | GraphEdit::DeleteNode { node_id } => {
-                Some(node_id.as_str())
-            }
+            GraphEdit::SetProperties { node_id, .. }
+            | GraphEdit::DeleteNode { node_id }
+            | GraphEdit::SetNodeStatus { node_id, .. } => Some(node_id.as_str()),
             _ => None,
         })
         .collect::<BTreeSet<_>>()

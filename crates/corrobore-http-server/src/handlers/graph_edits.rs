@@ -25,7 +25,7 @@
 use std::collections::BTreeMap;
 
 use axum::{Extension, Json, extract::State, http::StatusCode};
-use graph_core::PropertyValue;
+use graph_core::{PropertyValue, RecordStatus};
 use graph_storage::{GraphEdit, GraphEditRequest, GraphStorageError, MAIN_BRANCH, MAX_GRAPH_EDITS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -73,6 +73,31 @@ pub enum EditBody {
     DeleteRelationship {
         relationship_id: String,
     },
+    /// Lifecycle status of a node, for example `exportable` after its
+    /// evidence was reviewed.
+    SetStatus {
+        node_id: String,
+        status: String,
+    },
+    SetRelationshipStatus {
+        relationship_id: String,
+        status: String,
+    },
+}
+
+/// A lifecycle status as the API spells it.
+fn record_status(value: &str) -> Result<RecordStatus, ApiError> {
+    Ok(match value.trim().to_ascii_lowercase().as_str() {
+        "candidate" => RecordStatus::Candidate,
+        "needs_evidence" => RecordStatus::NeedsEvidence,
+        "needs_review" => RecordStatus::NeedsReview,
+        "validated" => RecordStatus::Validated,
+        "rejected" => RecordStatus::Rejected,
+        "exportable" => RecordStatus::Exportable,
+        "exported" => RecordStatus::Exported,
+        "tombstoned" => RecordStatus::Tombstoned,
+        other => return Err(invalid(format!("unsupported record status: {other}"))),
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -224,6 +249,17 @@ pub async fn apply(
             EditBody::DeleteRelationship { relationship_id } => {
                 GraphEdit::DeleteRelationship { relationship_id }
             }
+            EditBody::SetStatus { node_id, status } => GraphEdit::SetNodeStatus {
+                node_id,
+                status: record_status(&status)?,
+            },
+            EditBody::SetRelationshipStatus {
+                relationship_id,
+                status,
+            } => GraphEdit::SetRelationshipStatus {
+                relationship_id,
+                status: record_status(&status)?,
+            },
         });
     }
     let expected_head = body
@@ -235,6 +271,24 @@ pub async fn apply(
         .branch
         .filter(|branch| !branch.trim().is_empty())
         .unwrap_or_else(|| MAIN_BRANCH.to_owned());
+    // A status change is a review decision: the graph policy must also
+    // allow `review` on the branch, on top of the route's `change`.
+    if edits.iter().any(|edit| {
+        matches!(
+            edit,
+            GraphEdit::SetNodeStatus { .. } | GraphEdit::SetRelationshipStatus { .. }
+        )
+    }) {
+        crate::policy_gate::authorize(
+            &state,
+            identity.as_deref(),
+            &crate::policy::PolicyRequest {
+                action: crate::policy::PolicyAction::Review,
+                branch: Some(branch.clone()),
+                target_branch: None,
+            },
+        )?;
+    }
     let actor = resolve_write_actor(identity.as_deref(), body.actor)?
         .unwrap_or_else(|| state.config.memory_actor_id.clone());
     with_store(&state, move |store| {
