@@ -127,7 +127,7 @@ pub fn routes() -> Vec<RouteRule> {
         route!(POST "/v1/embeddings" => Read, GraphWide),
         route!(POST "/v1/domains/{domain}/validate" => Read, GraphWide),
         route!(POST "/v1/stix/validate" => Read, GraphWide),
-        route!(GET "/v1/export/stix" => Export, Main),
+        route!(GET "/v1/export/stix" => Export, QueryBranch),
         route!(POST "/v1/memory/operations" => Change, Main),
         // Runtime sessions and the explorer.
         route!(POST "/v1/sessions/start" => Change, Main),
@@ -152,7 +152,7 @@ pub fn routes() -> Vec<RouteRule> {
         route!(GET "/v1/import/candidates/{id}" => Read, Main),
         route!(POST "/v1/import/candidates/{id}/repairs" => Change, Main),
         route!(POST "/v1/import/candidates/{id}/promote" => Change, Main),
-        route!(POST "/v1/import/stix" => Change, Main),
+        route!(POST "/v1/import/stix" => Change, BodyBranch),
         route!(POST "/v1/import/stix/file" => Change, Main),
         // Content plane.
         route!(POST "/v1/content" => Change, GraphWide),

@@ -27,7 +27,7 @@
 //! metrics of `main` do not change. Merging into `main` (issue #321) replays
 //! the merged versions through that WAL.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use graph_core::{Graph, Node, NodeId, RecordStatus, Relationship, RelationshipId};
@@ -38,6 +38,16 @@ use crate::graph_history::{
     GraphCommitId, HistoryRecordKind, MAIN_BRANCH,
 };
 use crate::{GraphStorageError, GraphStorageResult};
+
+/// Record ids a branch's own commits wrote (see
+/// [`CanonicalEngineStore::branch_written_records`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BranchWrites {
+    /// Node ids.
+    pub nodes: BTreeSet<String>,
+    /// Relationship ids.
+    pub relationships: BTreeSet<String>,
+}
 
 /// A branch with its merge state relative to `main`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,6 +187,63 @@ impl CanonicalEngineStore {
             changes,
         })?;
         Ok(Some(commit))
+    }
+
+    /// The records a branch's own commits wrote, from `at` (default: the
+    /// branch head) back to the commit the branch was created from: what
+    /// the branch asserted, apart from what it inherited from its origin.
+    ///
+    /// Merge commits are skipped, so merging `main` into the branch does
+    /// not make `main`'s records the branch's own. A record written and
+    /// later deleted on the branch is listed; readers keep only live ones.
+    ///
+    /// # Errors
+    ///
+    /// [`GraphStorageError::UnknownGraphBranch`], and
+    /// [`GraphStorageError::GraphBranchConflict`] for `main` (which has no
+    /// origin) or when `at` is not on the branch's first-parent chain.
+    pub fn branch_written_records(
+        &mut self,
+        branch: &str,
+        at: Option<&GraphCommitId>,
+    ) -> GraphStorageResult<BranchWrites> {
+        if branch == MAIN_BRANCH {
+            return Err(GraphStorageError::GraphBranchConflict {
+                branch: branch.to_owned(),
+                reason: "main has no origin to tell its own writes from inherited ones".to_owned(),
+            });
+        }
+        self.reconcile_history()?;
+        let info = self.history.branch(branch)?.clone();
+        let start = at.cloned().unwrap_or_else(|| info.head.clone());
+        let mut writes = BranchWrites::default();
+        let mut current = Some(self.history.commit(&start)?);
+        while let Some(commit) = current {
+            if commit.commit_id == info.created_from {
+                return Ok(writes);
+            }
+            if commit.parents.len() <= 1 {
+                for change in &commit.changes {
+                    match change.kind {
+                        HistoryRecordKind::Node => {
+                            writes.nodes.insert(change.record_id.clone());
+                        }
+                        HistoryRecordKind::Relationship => {
+                            writes.relationships.insert(change.record_id.clone());
+                        }
+                    }
+                }
+            }
+            current = commit
+                .parents
+                .first()
+                .map(|parent| self.history.commit(parent))
+                .transpose()?;
+        }
+        Err(GraphStorageError::GraphBranchConflict {
+            branch: branch.to_owned(),
+            reason: format!("commit {start} is not on this branch"),
+        })
     }
 
     fn commits_since(

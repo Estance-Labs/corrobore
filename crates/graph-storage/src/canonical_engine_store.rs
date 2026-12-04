@@ -72,7 +72,7 @@ mod reviews;
 mod schema;
 mod vector_search;
 
-pub use branches::GraphBranchStatus;
+pub use branches::{BranchWrites, GraphBranchStatus};
 pub use diff::{
     DiffValues, GraphChangeFeedPage, GraphDiffEntry, GraphDiffPage, GraphDiffTotals,
     RecordChangeKind,
