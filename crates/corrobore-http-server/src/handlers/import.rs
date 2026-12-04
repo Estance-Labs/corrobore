@@ -21,7 +21,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Multipart, State},
 };
 #[cfg(test)]
@@ -30,12 +30,19 @@ use corrobore_engine::{EngineError, EngineMutationContext};
 use graph_core::{
     Confidence, EvidenceId, EvidenceInput, EvidenceRecordStore, EvidenceSourceType, Graph,
     GraphError, NodeId, NodeInput, PropertyValue, RecordStatus, RelationshipId, RelationshipInput,
+    SessionId, WorkspaceId,
 };
+use graph_storage::{MAIN_BRANCH, TransitionCommitContext};
 use opencti_adapter::{MappedRecord, OpenCtiAdapter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{app::AppState, error::ApiError};
+use crate::{
+    app::AppState,
+    auth::{RequestIdentity, resolve_write_actor},
+    error::ApiError,
+    handlers::graph_history::{map_history_error, with_store},
+};
 
 // The STIX adapter owns the only public 0-100 to native 0-1 conversion. Keep
 // this guidance shared by typed annotations and plain STIX object imports so
@@ -56,6 +63,12 @@ pub struct ImportStixRequest {
     pub workspace_id: Option<String>,
     pub session_id: Option<String>,
     pub budget_ref: Option<String>,
+    /// Write to this branch instead of `main` (it must exist). A branch per
+    /// report keeps each report's values for a STIX id apart from the
+    /// others'; `main` and the other branches are not touched.
+    pub branch: Option<String>,
+    /// Actor recorded on a branch commit (the authenticated actor wins).
+    pub actor: Option<String>,
 }
 
 /// Versioned evidence/provenance extension for one STIX import transaction.
@@ -109,6 +122,10 @@ pub struct ImportStixResult {
     pub errors: Vec<String>,
     pub outcomes: Vec<ImportObjectOutcome>,
     pub metrics: ImportMutationMetrics,
+    /// The branch commit a branch import published (none when it changed
+    /// nothing or was refused); `main` imports do not report one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_id: Option<String>,
 }
 
 /// Stable bounded result category for one requested STIX record.
@@ -182,8 +199,32 @@ struct ImportMutationReceipt {
 
 pub async fn import_stix_bundle(
     State(state): State<AppState>,
+    identity: Option<Extension<RequestIdentity>>,
     Json(payload): Json<ImportStixRequest>,
 ) -> Result<Json<ImportStixResponse>, ApiError> {
+    if let Some(branch) = payload
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|branch| !branch.is_empty() && *branch != MAIN_BRANCH)
+    {
+        let actor = resolve_write_actor(identity.as_deref(), payload.actor)?
+            .unwrap_or_else(|| state.config.memory_actor_id.clone());
+        let result = import_bundle_on_branch(
+            &state,
+            branch.to_owned(),
+            payload.bundle,
+            payload.evidence,
+            BranchImportContext {
+                workspace_id: payload.workspace_id,
+                session_id: payload.session_id,
+                budget_ref: payload.budget_ref,
+                actor,
+            },
+        )
+        .await?;
+        return Ok(Json(ImportStixResponse { ok: true, result }));
+    }
     let result = import_bundle_with_evidence_context(
         &state,
         payload.bundle,
@@ -241,6 +282,140 @@ async fn import_bundle_with_evidence_context(
         errors: Vec::new(),
         outcomes: receipt.outcomes,
         metrics: receipt.metrics,
+        commit_id: None,
+    })
+}
+
+struct BranchImportContext {
+    workspace_id: Option<String>,
+    session_id: Option<String>,
+    budget_ref: Option<String>,
+    actor: String,
+}
+
+/// Import a bundle onto a branch other than `main`.
+///
+/// The bundle is applied to the branch head exactly as an import applies it
+/// to `main` (same mapping, preflight, upsert by STIX id and outcomes), and
+/// the changed records are published as one branch commit whose message
+/// names the session and workspace. Evidence records are source material,
+/// not assertions: they go to the shared evidence store (an identical record
+/// is a no-op, a different one with the same id is refused) before the
+/// branch commit, so the branch's records never refer to missing evidence.
+/// Nothing is written when the bundle has an unresolved reference.
+async fn import_bundle_on_branch(
+    state: &AppState,
+    branch: String,
+    bundle: Value,
+    evidence: Option<ImportEvidenceEnvelope>,
+    context: BranchImportContext,
+) -> Result<ImportStixResult, ApiError> {
+    let prepared = prepare_typed_import(bundle, evidence)?;
+    let processed_objects = prepared.records.len();
+    let workspace_id = context
+        .workspace_id
+        .unwrap_or_else(|| "workspace--http-default".to_owned());
+    let session_id = context
+        .session_id
+        .unwrap_or_else(|| "session--http-import-stix".to_owned());
+    let budget_ref = context
+        .budget_ref
+        .unwrap_or_else(|| "budget--http-import-stix".to_owned());
+    WorkspaceId::new(workspace_id.clone())
+        .map_err(|error| ApiError::bad_request("INVALID_WORKSPACE_ID", error.to_string()))?;
+    SessionId::new(session_id.clone())
+        .map_err(|error| ApiError::bad_request("INVALID_SESSION_ID", error.to_string()))?;
+    let timeout = Duration::from_millis(state.config.request_timeout_ms);
+
+    // Refuse an unknown branch before writing any evidence.
+    let known = branch.clone();
+    with_store(state, move |store| {
+        store
+            .resolve_graph_ref(Some(&known), None)
+            .map(|_| ())
+            .map_err(map_history_error)
+    })
+    .await?;
+
+    if !prepared.evidence.is_empty() {
+        let evidence = prepared.evidence.clone();
+        let engine = state.engine.clone();
+        let mutation_context =
+            EngineMutationContext::new(workspace_id.clone(), session_id.clone(), budget_ref);
+        tokio::time::timeout(
+            timeout,
+            tokio::task::spawn_blocking(move || {
+                let mut locked = engine
+                    .lock()
+                    .map_err(|_| ApiError::internal("STATE_LOCK_FAILED", "engine lock poisoned"))?;
+                locked
+                    .mutate_graph_atomically(mutation_context, move |graph| {
+                        for input in evidence {
+                            graph.create_evidence(input)?;
+                        }
+                        Ok(())
+                    })
+                    .map_err(map_typed_import_error)
+            }),
+        )
+        .await
+        .map_err(|_| ApiError::timeout("REQUEST_TIMEOUT", "stix import timeout"))?
+        .map_err(|error| ApiError::internal("TASK_JOIN_FAILED", error.to_string()))??;
+    }
+
+    let message = format!("stix import · session {session_id} · workspace {workspace_id}");
+    let actor = context.actor;
+    let (receipt, commit_id) = tokio::time::timeout(
+        timeout,
+        with_store(state, move |store| {
+            let head = store
+                .resolve_graph_ref(Some(&branch), None)
+                .map_err(map_history_error)?;
+            let previous = store
+                .load_commit_graph(&head, None)
+                .map_err(map_history_error)?;
+            let mut current = previous.clone();
+            let receipt = apply_typed_import(&mut current, prepared)
+                .map_err(|error| map_typed_import_error(EngineError::Graph(error)))?;
+            if receipt.metrics.rejected
+                + receipt.metrics.unresolved_reference
+                + receipt.metrics.failed
+                > 0
+            {
+                return Ok((receipt, None));
+            }
+            let commit = store
+                .commit_branch_transition(
+                    &branch,
+                    &previous,
+                    &current,
+                    TransitionCommitContext {
+                        actor: Some(actor),
+                        message: Some(message),
+                        ..TransitionCommitContext::default()
+                    },
+                    Some(&head),
+                )
+                .map_err(map_history_error)?;
+            Ok((receipt, commit.map(|commit| commit.commit_id.to_string())))
+        }),
+    )
+    .await
+    .map_err(|_| ApiError::timeout("REQUEST_TIMEOUT", "stix import timeout"))??;
+
+    if let Ok(mut metrics) = state.stix_import_metrics.lock() {
+        metrics.record(&receipt.metrics);
+    }
+    Ok(ImportStixResult {
+        processed_objects,
+        applied_mutations: receipt.metrics.created + receipt.metrics.updated,
+        rejected_mutations: receipt.metrics.rejected
+            + receipt.metrics.unresolved_reference
+            + receipt.metrics.failed,
+        errors: Vec::new(),
+        outcomes: receipt.outcomes,
+        metrics: receipt.metrics,
+        commit_id,
     })
 }
 
@@ -1030,13 +1205,13 @@ mod evidence_aware_tests {
         let state = test_state();
         let request: ImportStixRequest = serde_json::from_value(evidence_aware_payload())
             .expect("evidence-aware request should deserialize");
-        let _ = import_stix_bundle(State(state.clone()), Json(request))
+        let _ = import_stix_bundle(State(state.clone()), None, Json(request))
             .await
             .expect("evidence-aware import should succeed");
 
         let replay: ImportStixRequest = serde_json::from_value(evidence_aware_payload())
             .expect("replay request should deserialize");
-        let _ = import_stix_bundle(State(state.clone()), Json(replay))
+        let _ = import_stix_bundle(State(state.clone()), None, Json(replay))
             .await
             .expect("idempotent replay should succeed");
 
@@ -1088,7 +1263,7 @@ mod evidence_aware_tests {
         let request: ImportStixRequest =
             serde_json::from_value(payload).expect("request should deserialize");
 
-        let error = import_stix_bundle(State(state.clone()), Json(request))
+        let error = import_stix_bundle(State(state.clone()), None, Json(request))
             .await
             .expect_err("missing referenced evidence must fail");
 
@@ -1117,9 +1292,10 @@ mod evidence_aware_tests {
             .push(conflicting);
         let duplicate_request: ImportStixRequest =
             serde_json::from_value(duplicate).expect("request should deserialize");
-        let duplicate_error = import_stix_bundle(State(state.clone()), Json(duplicate_request))
-            .await
-            .expect_err("conflicting duplicate evidence must fail");
+        let duplicate_error =
+            import_stix_bundle(State(state.clone()), None, Json(duplicate_request))
+                .await
+                .expect_err("conflicting duplicate evidence must fail");
         assert_eq!(duplicate_error.code, "DUPLICATE_EVIDENCE_ID");
 
         let mut authoritative = evidence_aware_payload();
@@ -1127,9 +1303,10 @@ mod evidence_aware_tests {
             json!("exported");
         let authoritative_request: ImportStixRequest =
             serde_json::from_value(authoritative).expect("request should deserialize");
-        let status_error = import_stix_bundle(State(state.clone()), Json(authoritative_request))
-            .await
-            .expect_err("payload must not assert exported authority");
+        let status_error =
+            import_stix_bundle(State(state.clone()), None, Json(authoritative_request))
+                .await
+                .expect_err("payload must not assert exported authority");
         assert_eq!(status_error.code, "INVALID_IMPORT_STATUS");
 
         let engine = state.engine.lock().expect("engine lock should succeed");
@@ -1151,7 +1328,7 @@ mod evidence_aware_tests {
             json!({"type": "paragraph", "page": 0, "paragraph": 2});
         let request: ImportStixRequest =
             serde_json::from_value(invalid_locator).expect("request should deserialize");
-        let locator_error = import_stix_bundle(State(state.clone()), Json(request))
+        let locator_error = import_stix_bundle(State(state.clone()), None, Json(request))
             .await
             .expect_err("zero-based page must fail");
         assert_eq!(locator_error.code, "INVALID_EVIDENCE_LOCATOR");
@@ -1161,7 +1338,7 @@ mod evidence_aware_tests {
             json!(101);
         let request: ImportStixRequest =
             serde_json::from_value(invalid_confidence).expect("request should deserialize");
-        let confidence_error = import_stix_bundle(State(state.clone()), Json(request))
+        let confidence_error = import_stix_bundle(State(state.clone()), None, Json(request))
             .await
             .expect_err("out-of-range confidence must fail");
         assert_eq!(confidence_error.code, "INVALID_STIX_CONFIDENCE");
@@ -1195,7 +1372,7 @@ mod evidence_aware_tests {
             let state = persistent_state(&storage, &sessions);
             let request: ImportStixRequest = serde_json::from_value(evidence_aware_payload())
                 .expect("request should deserialize");
-            let _ = import_stix_bundle(State(state.clone()), Json(request))
+            let _ = import_stix_bundle(State(state.clone()), None, Json(request))
                 .await
                 .expect("persistent import should succeed");
         }
@@ -1262,7 +1439,7 @@ mod evidence_aware_tests {
         });
         let request: ImportStixRequest =
             serde_json::from_value(payload).expect("request should deserialize");
-        let _ = import_stix_bundle(State(state.clone()), Json(request))
+        let _ = import_stix_bundle(State(state.clone()), None, Json(request))
             .await
             .expect("relationship import should succeed");
 
@@ -1329,7 +1506,7 @@ mod evidence_aware_tests {
             let state = persistent_state(&storage, &sessions);
             let request: ImportStixRequest = serde_json::from_value(payload)
                 .expect("persistent relationship request should deserialize");
-            let _ = import_stix_bundle(State(state), Json(request))
+            let _ = import_stix_bundle(State(state), None, Json(request))
                 .await
                 .expect("persistent relationship import should succeed");
         }

@@ -100,7 +100,7 @@ pub use backup_restore::{
     restore_atomic_persistent_backup, validate_atomic_persistent_backup,
 };
 pub use canonical_engine_store::{
-    CanonicalAdjacencyProjection, CanonicalEngineStore, CanonicalProjectionRequest,
+    BranchWrites, CanonicalAdjacencyProjection, CanonicalEngineStore, CanonicalProjectionRequest,
     CanonicalProjectionStats, CanonicalPropertyFilter, CanonicalPropertyOperator,
     CanonicalStartupReport, CanonicalStoreOptions, CanonicalStoreStats, CommitRecordPage,
     CommitWindow, DEFAULT_EMBEDDING_PROPERTY, DEFAULT_HNSW_MIN_VECTORS, DiffValues,

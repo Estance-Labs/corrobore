@@ -663,6 +663,12 @@ components:
         budget_ref:
           type: string
           description: Trusted runtime budget context; never read from the STIX bundle.
+        branch:
+          type: string
+          description: Existing branch to write to instead of main, as one branch commit naming the session and workspace; main and other branches are not touched.
+        actor:
+          type: string
+          description: Actor recorded on a branch commit when the request is not authenticated as an actor.
     StixEvidenceEnvelopeV1:
       type: object
       required: [schema_version, records, annotations]
@@ -764,6 +770,9 @@ components:
           description: Canonically ordered, bounded per-record outcomes independent of bundle order.
           items: {$ref: '#/components/schemas/StixImportObjectOutcome'}
         metrics: {$ref: '#/components/schemas/StixImportMutationMetrics'}
+        commit_id:
+          type: string
+          description: The branch commit a branch import published; absent for main imports and when nothing changed or the bundle was refused.
     StixImportOutcomeStatus:
       type: string
       enum: [created, updated, duplicate, rejected, unresolved_reference, failed]
@@ -3020,6 +3029,12 @@ paths:
           in: query
           description: Preserve overridable semantic CTI validation findings as diagnostics and include otherwise eligible records; structural and provider gates remain enforced.
           schema: {type: boolean, default: false}
+        - {name: branch, in: query, description: Export this branch's state instead of the live main graph., schema: {type: string}}
+        - {name: commit, in: query, description: Export the graph as it was at this commit (wins over the branch head)., schema: {type: string}}
+        - name: scope
+          in: query
+          description: "graph: everything visible at the branch or commit. branch_writes (needs branch): only what the branch's own commits wrote since it was created, plus relationship endpoints."
+          schema: {type: string, enum: [graph, branch_writes], default: graph}
       responses:
         '200':
           description: CTI-scoped raw STIX bundle with preserved canonical identities, evidence links, and bounded forced-validation diagnostics

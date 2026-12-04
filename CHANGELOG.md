@@ -278,6 +278,19 @@ Changes on `main` after `v0.3.3` that have not yet been tagged in a release.
   `deny.toml` allows `BSL-1.0` (`xxhash-rust`) and ignores the `paste`
   unmaintained advisory (RUSTSEC-2024-0436), both pulled by Lance.
 
+- **STIX import and export per branch.** `POST /v1/import/stix` takes
+  `branch` (and `actor`): the bundle is applied to that branch's head and
+  published as one branch commit whose message names the session and
+  workspace, so a branch per report keeps each report's values for a shared
+  STIX id apart instead of the last import overwriting the others on `main`.
+  Evidence records go to the shared evidence store first. `GET
+  /v1/export/stix` takes `branch`, `commit` and `scope=branch_writes` (only
+  what the branch's own commits wrote, with relationship endpoints). The
+  policy gate checks both routes on the named branch.
+  `CanonicalEngineStore::branch_written_records` and `load_commit_graph`,
+  `corrobore_engine::export_stix_bundle_from_graph` and the re-exported
+  `StixExportBundle` are new; `ImportStixResult` gains `commit_id`.
+
 ### Removed
 
 - **Breaking:** the enterprise edition and its license gate leave Corrobore,
