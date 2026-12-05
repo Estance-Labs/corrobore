@@ -321,6 +321,10 @@ Changes on `main` after `v0.3.3` that have not yet been tagged in a release.
 
 ### Fixed
 
+- The STIX export's bundle `id` was the export plan's fingerprint in clear
+  (`bundle--snapshot--current|…`), which is not a STIX identifier, so STIX 2.1
+  validators refused every exported bundle. It is now `bundle--<UUIDv5>` of that
+  fingerprint, still the same for the same plan (#406).
 - Memory `update` rejected a patch that omitted `add_provenance` or `add_tags`,
   although the OpenAPI and MCP schemas mark both optional. They now default to
   empty (#303).

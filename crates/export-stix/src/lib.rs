@@ -159,7 +159,7 @@ pub fn export_stix_subset_bundle(
         // Bundle type.
         bundle_type: "bundle",
         // Id.
-        id: format!("bundle--{}", plan.determinism_fingerprint()),
+        id: bundle_id(&plan.determinism_fingerprint()),
         // Spec version.
         spec_version: "2.1",
         objects,
@@ -510,6 +510,19 @@ fn object_type_supports_name(object_type: &str) -> bool {
             | "process"
             | "user-account"
             | "x509-certificate"
+    )
+}
+
+/// Namespace of the UUIDv5 bundle ids this exporter derives from an export plan.
+const BUNDLE_ID_NAMESPACE: uuid::Uuid = uuid::uuid!("5aa9a2e1-1a1d-4000-b74f-14eac092de2a");
+
+/// A STIX 2.1 bundle id (`bundle--<UUID>`) that is the same for the same export
+/// plan: a UUIDv5 of the plan's determinism fingerprint, which names the
+/// snapshot, transaction, exporter, profile, mode and exported records.
+fn bundle_id(determinism_fingerprint: &str) -> String {
+    format!(
+        "bundle--{}",
+        uuid::Uuid::new_v5(&BUNDLE_ID_NAMESPACE, determinism_fingerprint.as_bytes())
     )
 }
 
