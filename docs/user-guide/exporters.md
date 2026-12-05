@@ -29,6 +29,10 @@ exported STIX type plus a deterministic hash of the native record identifier.
 Unknown labels and unsupported OpenCTI families never receive a generated
 identity.
 
+The bundle's own `id` is `bundle--` followed by a UUIDv5 of the export plan's
+determinism fingerprint (snapshot, transaction, exporter, profile, mode and the
+exported records): a valid STIX identifier that is the same for the same plan.
+
 Strict mode rejects the export with named findings when an eligible CTI record
 is not export-ready, lacks retained evidence, has a governed claim with blocked or missing actionability, has malformed
 canonical identity, fails provider validation, or references an excluded

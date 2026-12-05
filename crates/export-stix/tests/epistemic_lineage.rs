@@ -427,3 +427,43 @@ fn scoped_stix_archive_round_trips_the_complete_audit_and_human_judgment()
     assert_eq!(restored.list_nodes()?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn the_bundle_id_is_a_stix_uuid_stable_for_one_export_plan() {
+    let graph = graph_with_object(EvidenceInput::new(
+        EvidenceId::new("evidence--lineage").expect("id"),
+        "synthetic-report",
+        "payload",
+    ));
+    let id = |graph: &Graph, metadata: ExportMetadata| -> String {
+        let plan = build_deterministic_export_plan(graph, metadata, &[]).expect("plan");
+        let bundle: Value =
+            serde_json::to_value(export_stix_subset_bundle(graph, &plan)).expect("bundle");
+        bundle["id"].as_str().expect("id").to_owned()
+    };
+    let first = id(&graph, metadata());
+    let uuid = first.strip_prefix("bundle--").expect("bundle-- prefix");
+    let parts: Vec<&str> = uuid.split('-').collect();
+    assert_eq!(
+        parts.iter().map(|part| part.len()).collect::<Vec<_>>(),
+        vec![8, 4, 4, 4, 12],
+        "{first}"
+    );
+    assert!(
+        uuid.chars().all(|c| c == '-' || c.is_ascii_hexdigit()),
+        "{first}"
+    );
+    assert!(parts[2].starts_with('5'), "a name-based (v5) UUID: {first}");
+    assert_eq!(id(&graph, metadata()), first, "same plan, same id");
+
+    let other = ExportMetadata::new(
+        "snapshot--another",
+        TransactionId::new("transaction--epistemic-lineage").expect("transaction id"),
+        "stix-mvp-v2",
+        ExportProfile::StixMvp,
+        ExportMode::Strict,
+        None,
+    )
+    .expect("metadata");
+    assert_ne!(id(&graph, other), first, "another plan, another id");
+}
